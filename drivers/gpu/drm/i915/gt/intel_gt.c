@@ -37,6 +37,31 @@
 #include "intel_uncore.h"
 #include "shmem_utils.h"
 
+#ifdef __FreeBSD__
+/*
+ * The standalone media GT (GT1) of Meteor Lake and Arrow Lake.  Only the GSC
+ * proxy, which content protection needs, depends on MEI; the rest of the GT
+ * works without it, as on Linux without mei_gsc_proxy.  It needs LinuxKPI
+ * vmap() to honour write-combining, though: the media GT does not snoop CPU
+ * caches (Wa_22016122933), and through a cached mapping its GuC never saw
+ * the command-transport messages, GuC initialisation failed and the whole
+ * GPU was wedged.
+ *
+ * Skipping GT1 leaves its power management unconfigured: the media GT never
+ * enters RC6 and the package cannot reach deep C-states or S0ix.
+ */
+#if __FreeBSD_version >= 1600034	/* XXX LinuxKPI vmap() honours prot */
+#define	I915_MEDIA_GT_DEFAULT	1
+#else
+#define	I915_MEDIA_GT_DEFAULT	0
+#endif
+static int i915_media_gt = I915_MEDIA_GT_DEFAULT;
+module_param_named(media_gt, i915_media_gt, int, 0400);
+MODULE_PARM_DESC(media_gt,
+    "Set up the standalone media GT of Meteor/Arrow Lake (FreeBSD; needs "
+    "LinuxKPI vmap() with write-combining)");
+#endif
+
 void intel_gt_common_init_early(struct intel_gt *gt)
 {
 	spin_lock_init(gt->irq_lock);
@@ -962,14 +987,10 @@ int intel_gt_probe_all(struct drm_i915_private *i915)
 
 		case GT_MEDIA:
 #ifdef __FreeBSD__
-			/*
-			 * Skip standalone media GT on Meteor Lake.
-			 * FreeBSD lacks MEI driver support needed for GSC proxy,
-			 * which causes GuC authentication to fail on GT1.
-			 */
-			if (!IS_ENABLED(CONFIG_INTEL_MEI_HDCP)) {
+			/* See i915_media_gt above. */
+			if (!i915_media_gt) {
 				drm_info(&i915->drm,
-						"Skipping GT1 (Standalone Media GT) - MEI driver not available on FreeBSD\n");
+				    "Skipping GT1 (standalone media GT); set hw.i915kms.media_gt=1 to set it up\n");
 				ret = 0;
 				continue;
 			}
